@@ -2,23 +2,29 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Пиксельная Ферма</title>
 <style>
-  html,body{margin:0;height:100%;background:#111;display:flex;align-items:center;justify-content:center;font-family:monospace;overflow:hidden}
-  canvas{image-rendering:pixelated;box-shadow:0 0 40px #000;border:3px solid #222;max-width:100vw;max-height:100vh}
+  html,body{margin:0;height:100%;background:#111;overflow:hidden;
+    touch-action:none;-webkit-user-select:none;user-select:none;
+    -webkit-tap-highlight-color:transparent}
+  canvas{image-rendering:pixelated;display:block;position:absolute;
+    left:50%;top:50%;transform:translate(-50%,-50%);
+    box-shadow:0 0 40px #000}
 </style>
 </head>
 <body>
 <canvas id="game"></canvas>
 <script>
 /* =========================================================
-   ПИКСЕЛЬНАЯ ФЕРМА — мини-игра в духе Stardew Valley
-   Управление:
-   WASD / стрелки — ходьба
-   1..6 — выбор инструмента
-   ПРОБЕЛ — использовать инструмент
-   E — говорить / спать / магазин
-   ESC — закрыть окно
+   ПИКСЕЛЬНАЯ ФЕРМА — с поддержкой телефона
+   Управление на ПК: WASD/стрелки, 1..6, ПРОБЕЛ, E, G
+   Управление на телефоне:
+     • Левая половина экрана — виртуальный джойстик
+     • Правая нижняя большая кнопка — действие (ПРОБЕЛ)
+     • 💬 — говорить (E),  🎁 — подарить (G)
+     • Тап по слоту панели внизу — выбор инструмента
+     • Тап в любом месте — закрыть диалог/магазин
    ========================================================= */
 
 const canvas = document.getElementById('game');
@@ -27,10 +33,20 @@ const W = 960, H = 640;
 canvas.width = W; canvas.height = H;
 ctx.imageSmoothingEnabled = false;
 
+function resize(){
+  const s = Math.min(innerWidth/W, innerHeight/H);
+  canvas.style.width  = (W*s)+'px';
+  canvas.style.height = (H*s)+'px';
+}
+addEventListener('resize', resize);
+addEventListener('orientationchange', ()=>setTimeout(resize,100));
+resize();
+
+const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+
 const TS = 32, MW = 64, MH = 48;
 const WORLD_W = MW * TS, WORLD_H = MH * TS;
 
-// типы земли
 const G_GRASS=0, G_DIRT=1, G_WATER=2, G_PATH=3, G_CAVE=4, G_SAND=5, G_TILLED=6;
 const ground = new Uint8Array(MW*MH);
 const objects = new Array(MW*MH).fill(null);
@@ -40,38 +56,31 @@ const idx = (x,y)=> y*MW+x;
 const inB = (x,y)=> x>=0&&y>=0&&x<MW&&y<MH;
 const clamp = (v,a,b)=> v<a?a:v>b?b:v;
 
-// ---------- ГЕНЕРАЦИЯ МИРА ----------
+// ---------- ГЕНЕРАЦИЯ ----------
 function genWorld(){
   ground.fill(G_GRASS); objects.fill(null); crops.clear();
   for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
     let g = G_GRASS;
-    // озеро
     const dx=(x-30)/9, dy=(y-36)/5.5, d=dx*dx+dy*dy;
     if(d<1) g=G_WATER; else if(d<1.45) g=G_SAND;
-    // дороги
     if(y>=9&&y<=11&&x>=8&&x<=47) g=G_PATH;
     if(x>=28&&x<=32&&y>=4&&y<=16) g=G_PATH;
     if(x>=20&&x<=47&&y===13) g=G_PATH;
-    // шахта
     if(x>=50&&y>=30) g=G_CAVE;
     ground[idx(x,y)]=g;
   }
-  // лес
   for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
     if(ground[idx(x,y)]!==G_GRASS) continue;
     const forest = (x<20&&y>22) || (x>44&&y<28);
     if(forest && Math.random()<0.20) objects[idx(x,y)]={type:'tree',hp:3};
     else if(!forest && Math.random()<0.012) objects[idx(x,y)]={type:'tree',hp:3};
   }
-  // камни в шахте и у леса
   for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
-    const o = objects[idx(x,y)];
-    if(o) continue;
+    if(objects[idx(x,y)]) continue;
     const g = ground[idx(x,y)];
     if(g===G_CAVE && Math.random()<0.18) objects[idx(x,y)]={type: Math.random()<0.25?'ore':'rock', hp:2};
     else if(g===G_GRASS && (x<20&&y>22) && Math.random()<0.05) objects[idx(x,y)]={type:'rock',hp:2};
   }
-  // цветы (декор)
   for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
     if(!objects[idx(x,y)] && ground[idx(x,y)]===G_GRASS && Math.random()<0.03)
       objects[idx(x,y)]={type:'flower'};
@@ -79,14 +88,14 @@ function genWorld(){
 }
 genWorld();
 
-// ---------- СОСТОЯНИЕ ----------
+// ---------- ИНСТРУМЕНТЫ И СОСТОЯНИЕ ----------
 const TOOLS = [
-  {id:'hoe',  name:'Тяпка',      icon:'⛏',  cost:2},
-  {id:'can',  name:'Лейка',      icon:'💧', cost:1},
-  {id:'axe',  name:'Топор',      icon:'🪓', cost:3},
-  {id:'pick', name:'Кирка',      icon:'⛏',  cost:3},
-  {id:'rod',  name:'Удочка',     icon:'🎣', cost:5},
-  {id:'seed', name:'Семена',     icon:'🌱', cost:0},
+  {id:'hoe',  name:'Тяпка',  icon:'⛏'},
+  {id:'can',  name:'Лейка',  icon:'💧'},
+  {id:'axe',  name:'Топор',  icon:'🪓'},
+  {id:'pick', name:'Кирка',  icon:'⛏'},
+  {id:'rod',  name:'Удочка', icon:'🎣'},
+  {id:'seed', name:'Семена', icon:'🌱'},
 ];
 
 const state = {
@@ -107,7 +116,7 @@ const npcs = [
 
 const DOOR = {x:5*TS+16, y:6*TS};
 
-// ---------- ВВОД ----------
+// ---------- КЛАВИАТУРА ----------
 const keys={}, pressed={};
 addEventListener('keydown', e=>{
   const k = e.key.toLowerCase();
@@ -117,7 +126,7 @@ addEventListener('keydown', e=>{
 });
 addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
 
-// ---------- ЗВУК (простой) ----------
+// ---------- ЗВУК ----------
 let actx=null;
 function beep(freq, dur=0.08, type='square', vol=0.05){
   try{
@@ -136,7 +145,6 @@ function solidAt(tx,ty){
   if(!inB(tx,ty)) return true;
   const g = ground[idx(tx,ty)];
   if(g===G_WATER) return true;
-  // дом
   if(tx>=3&&tx<=6&&ty>=3&&ty<=5) return true;
   const o = objects[idx(tx,ty)];
   if(o && (o.type==='tree'||o.type==='rock'||o.type==='ore')) return true;
@@ -176,10 +184,9 @@ function doTool(){
     }
   }
   else if(tool==='can'){
-    const key = `${tx},${ty}`;
     if(ground[idx(tx,ty)]===G_TILLED){
       if(!useEnergy(1)) return;
-      const c = crops.get(key);
+      const c = crops.get(`${tx},${ty}`);
       if(c) c.watered = true;
       beep(500,0.06,'sine');
     }
@@ -220,11 +227,8 @@ function doTool(){
 }
 
 function interact(){
-  // сон
   const dx = player.x - DOOR.x, dy = player.y - DOOR.y;
   if(dx*dx+dy*dy < 70*70){ sleep(); return; }
-
-  // NPC
   for(const n of npcs){
     const ddx = player.x - (n.x+16), ddy = player.y - (n.y+16);
     if(ddx*ddx+ddy*ddy < 60*60){
@@ -235,19 +239,13 @@ function interact(){
 }
 
 function talkTo(n){
-  let lines;
-  if(n.hearts >= 800) lines = [`${n.name}: Я так рада тебя видеть... 💕`, `${n.name}: Может, останешься сегодня?`];
-  else if(n.hearts >= 400) lines = [`${n.name}: Ты стал мне очень близок.`, `${n.name}: Спасибо, что заходишь.`];
-  else if(n.hearts >= 100) lines = [`${n.name}: Привет! Как дела на ферме?`, `${n.name}: Заходи почаще.`];
-  else lines = [`${n.name}: О, новенький? Привет!`, `${n.name}: Говорят, ты ферму восстановил. Круто!`];
+  let line;
+  if(n.hearts >= 800) line = `${n.name}: Я так рада тебя видеть... 💕 Может, останешься?`;
+  else if(n.hearts >= 400) line = `${n.name}: Ты стал мне очень близок. Спасибо, что заходишь.`;
+  else if(n.hearts >= 100) line = `${n.name}: Привет! Как дела на ферме?`;
+  else line = `${n.name}: О, новенький? Говорят, ты ферму восстановил. Круто!`;
 
-  // подарок
-  let giftLine = '';
-  if(n.gift && state.inv[n.gift] > 0 && !n.talked){
-    // не дарим автоматически — просто подсказка
-  }
-
-  state.dialog = {name:n.name, text:lines[Math.floor(Math.random()*lines.length)]};
+  state.dialog = {name:n.name, text:line};
   if(!n.talked){
     n.hearts = Math.min(1000, n.hearts + 40);
     n.talked = true;
@@ -277,8 +275,7 @@ function sleep(){
   state.day++;
   state.time = 6*60;
   state.energy = state.maxEnergy;
-  // рост урожая
-  for(const [key,c] of crops){
+  for(const [,c] of crops){
     if(c.watered){ c.stage = Math.min(3, c.stage+1); c.watered=false; }
   }
   for(const n of npcs) n.talked = false;
@@ -293,11 +290,7 @@ let fishing = null;
 function startFishing(){
   if(!nearWater()){ msg('Нужно стоять у воды'); return; }
   if(!useEnergy(5)) return;
-  fishing = {
-    barY:120, barH:80, height:300,
-    fishY:100, fishTarget:100, t:0,
-    progress:35
-  };
+  fishing = { barY:120, barH:80, height:300, fishY:100, fishTarget:100, t:0, progress:35 };
   state.mode='fishing';
   beep(300,0.1,'sine');
 }
@@ -317,9 +310,8 @@ function updateFishing(dt){
   else f.progress -= 20*dt;
 
   if(f.progress >= 100){
-    const val = Math.floor(20 + Math.random()*40);
     state.inv.fish++;
-    msg(`Поймал рыбу! (+1)`);
+    msg('Поймал рыбу! (+1)');
     beep(900,0.2,'sine');
     fishing=null; state.mode='play';
   } else if(f.progress <= 0){
@@ -360,6 +352,103 @@ function loadGame(){
 }
 loadGame();
 
+// ---------- СЕНСОРНОЕ УПРАВЛЕНИЕ ----------
+const touchButtons = {
+  action:   {x: 830, y: 500, r: 68, key:' ',  label:'⛏'},
+  interact: {x: 905, y: 380, r: 46, key:'e',  label:'💬'},
+  gift:     {x: 905, y: 275, r: 46, key:'g',  label:'🎁'},
+};
+touchButtons.action.label = TOOLS[state.tool].icon;
+
+const touch = {
+  joystick: {active:false, id:null, ox:0, oy:0, cx:0, cy:0},
+  buttons: {}
+};
+
+function getCanvasPos(e){
+  const r = canvas.getBoundingClientRect();
+  return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height};
+}
+
+function pressButton(id, pointerId, key){
+  touch.buttons[id] = pointerId;
+  pressed[key] = true;
+  keys[key] = true;
+}
+
+canvas.addEventListener('pointerdown', e=>{
+  e.preventDefault();
+  const p = getCanvasPos(e);
+
+  // кнопки
+  for(const [id, b] of Object.entries(touchButtons)){
+    const dx=p.x-b.x, dy=p.y-b.y;
+    if(dx*dx+dy*dy < b.r*b.r){
+      pressButton(id, e.pointerId, b.key);
+      return;
+    }
+  }
+
+  // закрытие диалога/магазина — тап в любом месте
+  if(state.mode==='dialog' || state.mode==='shop'){
+    pressed['e'] = true;
+    return;
+  }
+
+  // панель инструментов
+  if(state.mode==='play'){
+    const bx=12, by=H-72;
+    if(p.y>by-12 && p.y<by+58 && p.x>bx-12 && p.x<bx+6*56+12){
+      const i = Math.floor((p.x-bx)/56);
+      if(i>=0 && i<6){ state.tool=i; beep(500,0.05,'sine'); return; }
+    }
+  }
+
+  // джойстик — левая половина
+  if(state.mode==='play' && p.x < W*0.45){
+    touch.joystick.active = true;
+    touch.joystick.id = e.pointerId;
+    touch.joystick.ox = p.x; touch.joystick.oy = p.y;
+    touch.joystick.cx = p.x; touch.joystick.cy = p.y;
+  }
+});
+
+canvas.addEventListener('pointermove', e=>{
+  if(!touch.joystick.active || e.pointerId!==touch.joystick.id) return;
+  e.preventDefault();
+  const p = getCanvasPos(e);
+  touch.joystick.cx = p.x; touch.joystick.cy = p.y;
+  const dx = p.x - touch.joystick.ox;
+  const dy = p.y - touch.joystick.oy;
+  const len = Math.hypot(dx,dy);
+  const dead = 15;
+  if(len < dead){
+    keys['a']=keys['d']=keys['w']=keys['s']=false;
+  } else {
+    const nx = dx/len, ny = dy/len;
+    keys['a'] = nx < -0.4;
+    keys['d'] = nx > 0.4;
+    keys['w'] = ny < -0.4;
+    keys['s'] = ny > 0.4;
+  }
+});
+
+function endPointer(e){
+  if(touch.joystick.active && e.pointerId===touch.joystick.id){
+    touch.joystick.active = false;
+    keys['a']=keys['d']=keys['w']=keys['s']=false;
+  }
+  for(const id in touch.buttons){
+    if(touch.buttons[id]===e.pointerId){
+      keys[touchButtons[id].key] = false;
+      delete touch.buttons[id];
+    }
+  }
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('pointerleave', endPointer);
+
 // ---------- ОБНОВЛЕНИЕ ----------
 let lastT = performance.now();
 function update(dt){
@@ -384,18 +473,16 @@ function update(dt){
     return;
   }
 
-  // время
   state.time += dt * 6;
   if(state.time >= 26*60){ sleep(); return; }
 
-  // движение
   let dx=0, dy=0;
   if(keys['a']||keys['arrowleft'])  dx=-1;
   if(keys['d']||keys['arrowright']) dx=1;
   if(keys['w']||keys['arrowup'])    dy=-1;
   if(keys['s']||keys['arrowdown'])  dy=1;
 
-  player.moving = dx||dy;
+  player.moving = !!(dx||dy);
   if(dx&&dy){ dx*=0.707; dy*=0.707; }
   if(dy<0) player.dir='up'; else if(dy>0) player.dir='down';
   if(dx<0) player.dir='left'; else if(dx>0) player.dir='right';
@@ -404,7 +491,6 @@ function update(dt){
   const nx = player.x + dx*speed*dt;
   const ny = player.y + dy*speed*dt;
 
-  // коллизии по телу персонажа
   const hw=10, hh=8;
   function canBe(px,py){
     const txs = [Math.floor((px-hw)/TS), Math.floor((px+hw)/TS)];
@@ -420,10 +506,8 @@ function update(dt){
 
   if(player.moving) player.anim += dt*8; else player.anim = 0;
 
-  // смена инструмента
   for(let i=0;i<6;i++) if(pressed[String(i+1)]) state.tool = i;
 
-  // действия
   if(pressed[' ']) doTool();
   if(pressed['e']) interact();
   if(pressed['g']) giveGift();
@@ -437,7 +521,6 @@ function drawChar(x, y, pal, dir, frame){
 
   const bob = Math.sin(frame)*1.5;
 
-  // ноги
   ctx.fillStyle = pal.pants;
   ctx.fillRect(x+4, y+22+bob, 5, 7);
   ctx.fillRect(x+13, y+22+bob, 5, 7);
@@ -445,30 +528,25 @@ function drawChar(x, y, pal, dir, frame){
   ctx.fillRect(x+4, y+28+bob, 5, 3);
   ctx.fillRect(x+13, y+28+bob, 5, 3);
 
-  // тело
   ctx.fillStyle = pal.shirt;
   ctx.fillRect(x+3, y+13+bob, 16, 10);
 
-  // руки
   ctx.fillStyle = pal.skin;
   ctx.fillRect(x+1, y+14+bob, 3, 7);
   ctx.fillRect(x+18, y+14+bob, 3, 7);
 
-  // голова
   ctx.fillStyle = pal.skin;
   ctx.fillRect(x+4, y+3+bob, 14, 11);
 
-  // волосы
   ctx.fillStyle = pal.hair;
   ctx.fillRect(x+3, y+1+bob, 16, 5);
   ctx.fillRect(x+3, y+1+bob, 4, 10);
   ctx.fillRect(x+15, y+1+bob, 4, 10);
 
-  // глаза
   if(dir!=='up'){
     ctx.fillStyle='#222';
     let ex = 0;
-    if(dir==='left') ex = -1; else if(dir==='right') ex = 1;
+    if(dir==='left') ex=-1; else if(dir==='right') ex=1;
     ctx.fillRect(x+7+ex, y+8+bob, 2, 2);
     ctx.fillRect(x+13+ex, y+8+bob, 2, 2);
     if(dir==='down'){
@@ -479,7 +557,7 @@ function drawChar(x, y, pal, dir, frame){
   }
 }
 
-// ---------- ОТРИСОВКА МИРА ----------
+// ---------- МИР ----------
 function drawGroundTile(g, sx, sy, tx, ty, t){
   switch(g){
     case G_GRASS:
@@ -489,8 +567,7 @@ function drawGroundTile(g, sx, sy, tx, ty, t){
       ctx.fillRect(sx+((tx*13+ty*5)%26), sy+((tx*3+ty*11)%26), 3, 3);
       break;
     case G_DIRT:
-      ctx.fillStyle='#7a5c3e'; ctx.fillRect(sx,sy,TS,TS);
-      break;
+      ctx.fillStyle='#7a5c3e'; ctx.fillRect(sx,sy,TS,TS); break;
     case G_TILLED:
       ctx.fillStyle='#6b4a2f'; ctx.fillRect(sx,sy,TS,TS);
       ctx.fillStyle='#573a23';
@@ -523,7 +600,7 @@ function drawGroundTile(g, sx, sy, tx, ty, t){
   }
 }
 
-function drawObject(o, sx, sy, t){
+function drawObject(o, sx, sy){
   if(o.type==='tree'){
     ctx.fillStyle='rgba(0,0,0,0.2)';
     ctx.beginPath(); ctx.ellipse(sx+16, sy+28, 12, 5, 0, 0, Math.PI*2); ctx.fill();
@@ -580,7 +657,6 @@ function drawCrop(c, sx, sy){
     ctx.fillRect(sx+15, sy+8, 3, 20);
     ctx.beginPath(); ctx.arc(sx+10, sy+12, 7, 0, Math.PI*2); ctx.fill();
     ctx.beginPath(); ctx.arc(sx+22, sy+12, 7, 0, Math.PI*2); ctx.fill();
-    // плод
     ctx.fillStyle='#f0a030';
     ctx.beginPath(); ctx.arc(sx+16, sy+22, 6, 0, Math.PI*2); ctx.fill();
     ctx.fillStyle='#ffcc55';
@@ -597,19 +673,16 @@ function drawHouse(sx, sy){
   ctx.fillRect(sx, sy+20, 4*TS, 3*TS-20);
   ctx.fillStyle='#6b4328';
   for(let i=0;i<6;i++) ctx.fillRect(sx+8+i*20, sy+20, 2, 3*TS-20);
-  // крыша
   ctx.fillStyle='#b04a3a';
   ctx.beginPath();
   ctx.moveTo(sx-8, sy+22);
   ctx.lineTo(sx+2*TS, sy-8);
   ctx.lineTo(sx+4*TS+8, sy+22);
   ctx.closePath(); ctx.fill();
-  // дверь
   ctx.fillStyle='#3a2418';
   ctx.fillRect(sx+TS+8, sy+2*TS-16, 20, 32);
   ctx.fillStyle='#f0c040';
   ctx.fillRect(sx+TS+22, sy+2*TS+2, 3, 3);
-  // окно
   ctx.fillStyle='#7ac8f0';
   ctx.fillRect(sx+8, sy+34, 22, 22);
   ctx.fillRect(sx+3*TS-20, sy+34, 22, 22);
@@ -618,39 +691,34 @@ function drawHouse(sx, sy){
   ctx.strokeRect(sx+3*TS-20, sy+34, 22, 22);
 }
 
-// ---------- ГЛАВНЫЙ РЕНДЕР ----------
+// ---------- РЕНДЕР ----------
 function render(t){
   ctx.clearRect(0,0,W,H);
 
-  // камера
   let camX = clamp(player.x - W/2, 0, WORLD_W - W);
   let camY = clamp(player.y - H/2, 0, WORLD_H - H);
 
   const x0 = Math.floor(camX/TS), x1 = Math.ceil((camX+W)/TS);
   const y0 = Math.floor(camY/TS), y1 = Math.ceil((camY+H)/TS);
 
-  // земля
   for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
     if(!inB(x,y)) continue;
     drawGroundTile(ground[idx(x,y)], x*TS-camX, y*TS-camY, x, y, t);
   }
 
-  // дом
   drawHouse(3*TS-camX, 3*TS-camY);
 
-  // список отрисовки (сортировка по Y)
   const list = [];
   for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
     if(!inB(x,y)) continue;
     const o = objects[idx(x,y)];
-    if(o) list.push({y: y*TS + (o.type==='flower'?20:16), draw:()=>drawObject(o, x*TS-camX, y*TS-camY, t)});
+    if(o) list.push({y: y*TS + (o.type==='flower'?20:16), draw:()=>drawObject(o, x*TS-camX, y*TS-camY)});
     const c = crops.get(`${x},${y}`);
     if(c) list.push({y: y*TS+30, draw:()=>drawCrop(c, x*TS-camX, y*TS-camY)});
   }
   for(const n of npcs){
     list.push({y: n.y+32, draw:()=>{
       drawChar(n.x-camX, n.y-camY, n.pal, 'down', 0);
-      // сердечки
       if(n.hearts>0 && !n.shop){
         const hearts = Math.floor(n.hearts/100);
         ctx.font='10px monospace'; ctx.textAlign='center';
@@ -662,14 +730,13 @@ function render(t){
     }});
   }
   list.push({y: player.y+32, draw:()=>{
-    drawChar(player.x-12-camX, player.y-30-camY, 
+    drawChar(player.x-12-camX, player.y-30-camY,
       {hair:'#3a2a1a', shirt:'#4a9ad8', pants:'#3a4a6a', skin:'#f6cfa8', shoe:'#2a1a0a'},
       player.dir, player.anim);
   }});
   list.sort((a,b)=>a.y-b.y);
   for(const it of list) it.draw();
 
-  // ночной оттенок
   const hour = state.time/60;
   let dark = 0;
   if(hour>=19) dark = Math.min(0.55, (hour-19)*0.16);
@@ -680,15 +747,15 @@ function render(t){
   }
 
   drawUI();
+  drawTouchUI();
 
   if(state.mode==='fishing') drawFishing();
   if(state.mode==='dialog') drawDialog();
   if(state.mode==='shop') drawShop();
 }
 
-// ---------- UI ----------
+// ---------- HUD ----------
 function drawUI(){
-  // панель инструментов
   const bx = 12, by = H-72;
   ctx.fillStyle='rgba(20,20,30,0.85)';
   ctx.fillRect(bx-6, by-6, 6*56+12, 64);
@@ -707,7 +774,6 @@ function drawUI(){
   }
   ctx.textBaseline='alphabetic';
 
-  // часы, день, деньги, энергия
   const hour = Math.floor(state.time/60)%24;
   const min = Math.floor(state.time%60);
   const hh = String(hour).padStart(2,'0');
@@ -720,7 +786,6 @@ function drawUI(){
   ctx.fillText(`День ${state.day}   ${hh}:${mm}`, 24, 36);
   ctx.fillStyle='#f0c040';
   ctx.fillText(`💰 ${state.money}`, 24, 58);
-  // энергия
   ctx.fillStyle='#333'; ctx.fillRect(120, 48, 190, 12);
   ctx.fillStyle='#5ad85a';
   ctx.fillRect(120, 48, 190*(state.energy/state.maxEnergy), 12);
@@ -728,7 +793,6 @@ function drawUI(){
   ctx.fillStyle='#aaa'; ctx.font='11px monospace';
   ctx.fillText(`⚡ ${Math.round(state.energy)}`, 24, 82);
 
-  // инвентарь
   const ix = W-270, iy = 12;
   ctx.fillStyle='rgba(20,20,30,0.85)';
   ctx.fillRect(ix-6, iy-6, 258, 84);
@@ -745,11 +809,11 @@ function drawUI(){
     ctx.fillText(`${n}: ${v}`, cx, cy+12);
   });
 
-  // подсказка
-  ctx.font='11px monospace'; ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.textAlign='center';
-  ctx.fillText('WASD — ходьба  |  1-6 — инструмент  |  ПРОБЕЛ — действие  |  E — говорить/спать  |  G — подарить', W/2, H-12);
+  if(!isTouch){
+    ctx.font='11px monospace'; ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.textAlign='center';
+    ctx.fillText('WASD — ходьба  |  1-6 — инструмент  |  ПРОБЕЛ — действие  |  E — говорить/спать  |  G — подарить', W/2, H-12);
+  }
 
-  // сообщение
   if(state.msgT>0){
     ctx.globalAlpha = Math.min(1, state.msgT*2);
     ctx.fillStyle='rgba(20,20,30,0.9)';
@@ -762,6 +826,54 @@ function drawUI(){
   }
 }
 
+// ---------- СЕНСОРНЫЙ UI ----------
+function drawTouchUI(){
+  if(!isTouch) return;
+
+  // обновляем иконку на большой кнопке
+  touchButtons.action.label = TOOLS[state.tool].icon;
+
+  // джойстик
+  if(touch.joystick.active){
+    const {ox,oy,cx,cy} = touch.joystick;
+    ctx.strokeStyle='rgba(255,255,255,0.35)';
+    ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(ox,oy,70,0,Math.PI*2); ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,0.08)';
+    ctx.beginPath(); ctx.arc(ox,oy,70,0,Math.PI*2); ctx.fill();
+
+    const dx = cx-ox, dy = cy-oy;
+    const len = Math.hypot(dx,dy);
+    const maxR = 55;
+    let px=ox, py=oy;
+    if(len>maxR){ px = ox+dx/len*maxR; py = oy+dy/len*maxR; }
+    else { px=cx; py=cy; }
+    ctx.fillStyle='rgba(240,192,64,0.55)';
+    ctx.beginPath(); ctx.arc(px,py,28,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='rgba(240,192,64,0.9)';
+    ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(px,py,28,0,Math.PI*2); ctx.stroke();
+  }
+
+  // кнопки
+  for(const [id, b] of Object.entries(touchButtons)){
+    const active = touch.buttons[id]!==undefined;
+    ctx.fillStyle = active ? 'rgba(240,192,64,0.85)' : 'rgba(20,20,30,0.6)';
+    ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle = active ? '#fff' : 'rgba(255,255,255,0.5)';
+    ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.stroke();
+
+    ctx.font = (id==='action'?'bold 36px':'bold 28px')+' monospace';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle = active ? '#222' : '#fff';
+    ctx.fillText(b.label, b.x, b.y+2);
+  }
+  ctx.textBaseline='alphabetic';
+  ctx.textAlign='left';
+}
+
+// ---------- ОКНА ----------
 function drawDialog(){
   ctx.fillStyle='rgba(0,0,0,0.4)'; ctx.fillRect(0,0,W,H);
   const dh = 150, dy = H-dh-30;
@@ -772,7 +884,6 @@ function drawDialog(){
   ctx.fillStyle='#f0c040'; ctx.font='bold 18px monospace'; ctx.textAlign='left';
   ctx.fillText(state.dialog.name, 90, dy+34);
   ctx.fillStyle='#fff'; ctx.font='16px monospace';
-  // перенос строк
   const words = state.dialog.text.split(' ');
   let line='', ly = dy+68;
   for(const w of words){
@@ -781,7 +892,7 @@ function drawDialog(){
   }
   ctx.fillText(line, 90, ly);
   ctx.fillStyle='#888'; ctx.font='12px monospace'; ctx.textAlign='right';
-  ctx.fillText('[E] закрыть', W-90, dy+dh-16);
+  ctx.fillText(isTouch?'[тап — закрыть]':'[E] закрыть', W-90, dy+dh-16);
 }
 
 function drawShop(){
@@ -801,9 +912,10 @@ function drawShop(){
   ctx.fillText(`Твои деньги: ${state.money}`, x+40, y+230);
   ctx.fillText(`Семян в сумке: ${state.inv.seeds}`, x+40, y+256);
   ctx.fillStyle='#888'; ctx.font='12px monospace';
-  ctx.fillText('[ESC] выйти', x+w-140, y+h-20);
+  ctx.fillText(isTouch?'[тап — выйти]':'[ESC] выйти', x+w-140, y+h-20);
 }
 
+// ---------- РЫБАЛКА ----------
 function drawFishing(){
   ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(0,0,W,H);
   const bw=80, bh=fishing.height, bx=(W-bw)/2+180, by=(H-bh)/2;
@@ -811,13 +923,11 @@ function drawFishing(){
   ctx.fillStyle='#1a2a3a'; ctx.fillRect(bx,by,bw,bh);
   ctx.strokeStyle='#5ad8f0'; ctx.lineWidth=3; ctx.strokeRect(bx,by,bw,bh);
 
-  // зона игрока
   ctx.fillStyle='rgba(90,216,90,0.45)';
   ctx.fillRect(bx, by+fishing.barY, bw, fishing.barH);
   ctx.strokeStyle='#5ad85a'; ctx.lineWidth=2;
   ctx.strokeRect(bx, by+fishing.barY, bw, fishing.barH);
 
-  // рыба
   ctx.fillStyle='#f0c040';
   ctx.beginPath();
   ctx.ellipse(bx+bw/2, by+fishing.fishY+15, 14, 9, 0, 0, Math.PI*2);
@@ -830,7 +940,6 @@ function drawFishing(){
   ctx.fillStyle='#222';
   ctx.beginPath(); ctx.arc(bx+bw/2+6, by+fishing.fishY+12, 2.5, 0, Math.PI*2); ctx.fill();
 
-  // прогресс
   const px = bx+bw+40, py = by, pw=28, ph=bh;
   ctx.fillStyle='#222'; ctx.fillRect(px,py,pw,ph);
   const prog = clamp(fishing.progress,0,100);
@@ -843,7 +952,7 @@ function drawFishing(){
   ctx.fillStyle='#fff'; ctx.font='bold 18px monospace'; ctx.textAlign='center';
   ctx.fillText('РЫБАЛКА', W/2, by-20);
   ctx.font='13px monospace'; ctx.fillStyle='#aaa';
-  ctx.fillText('Удерживай ПРОБЕЛ, чтобы двигать зону', W/2, by+bh+30);
+  ctx.fillText(isTouch?'Удерживай кнопку действия':'Удерживай ПРОБЕЛ', W/2, by+bh+30);
   ctx.fillText(`Прогресс: ${Math.round(prog)}%`, W/2, by+bh+52);
   ctx.textAlign='left';
 }
@@ -859,8 +968,7 @@ function loop(now){
 }
 requestAnimationFrame(loop);
 
-// стартовое сообщение
-msg('Добро пожаловать на ферму! E — говорить, ПРОБЕЛ — работать', 4);
+msg('Добро пожаловать на ферму!', 4);
 </script>
 </body>
 </html>
